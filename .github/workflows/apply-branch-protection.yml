@@ -1,0 +1,129 @@
+name: Apply Branch Protection
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: "Branch to protect"
+        type: string
+        default: "main"
+      required_approvals:
+        description: "Number of required approving reviews"
+        type: number
+        default: 1
+      dismiss_stale_reviews:
+        description: "Dismiss stale reviews on push"
+        type: boolean
+        default: true
+      require_codeowner_review:
+        description: "Require code owner review"
+        type: boolean
+        default: true
+      require_thread_resolution:
+        description: "Require review thread resolution"
+        type: boolean
+        default: true
+    secrets:
+      token:
+        description: "GitHub token with admin:repo permissions"
+        required: true
+
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch to protect"
+        type: string
+        default: "main"
+      required_approvals:
+        description: "Number of required approving reviews"
+        type: number
+        default: 1
+      dismiss_stale_reviews:
+        description: "Dismiss stale reviews on push"
+        type: boolean
+        default: true
+      require_codeowner_review:
+        description: "Require code owner review"
+        type: boolean
+        default: true
+      require_thread_resolution:
+        description: "Require review thread resolution"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  apply-protection:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Apply repository ruleset
+        env:
+          GH_TOKEN: ${{ secrets.token || secrets.GITHUB_TOKEN }}
+        run: |
+          REPO="${{ github.repository }}"
+          BRANCH="${{ inputs.branch }}"
+          APPROVALS="${{ inputs.required_approvals }}"
+          DISMISS="${{ inputs.dismiss_stale_reviews }}"
+          CODEOWNER="${{ inputs.require_codeowner_review }}"
+          THREADS="${{ inputs.require_thread_resolution }}"
+
+          # Check if ruleset already exists
+          EXISTING=$(gh api "repos/${REPO}/rulesets" --jq '.[] | select(.name == "protect-'${BRANCH}'") | .id' 2>/dev/null || echo "")
+
+          BODY=$(cat <<EOFBODY
+          {
+            "name": "protect-${BRANCH}",
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": {
+              "ref_name": {
+                "include": ["refs/heads/${BRANCH}"],
+                "exclude": []
+              }
+            },
+            "bypass_actors": [
+              {
+                "actor_id": 5,
+                "actor_type": "RepositoryRole",
+                "bypass_mode": "always"
+              }
+            ],
+            "rules": [
+              {
+                "type": "deletion"
+              },
+              {
+                "type": "non_fast_forward"
+              },
+              {
+                "type": "pull_request",
+                "parameters": {
+                  "required_approving_review_count": ${APPROVALS},
+                  "dismiss_stale_reviews_on_push": ${DISMISS},
+                  "require_code_owner_review": ${CODEOWNER},
+                  "required_review_thread_resolution": ${THREADS},
+                  "require_last_push_approval": false,
+                  "allowed_merge_methods": ["merge", "squash", "rebase"]
+                }
+              }
+            ]
+          }
+          EOFBODY
+          )
+
+          if [ -n "$EXISTING" ]; then
+            echo "Updating existing ruleset (ID: $EXISTING)..."
+            echo "$BODY" | gh api "repos/${REPO}/rulesets/${EXISTING}" \
+              --method PUT \
+              --input - \
+              --jq '.name + " updated (ID: " + (.id | tostring) + ")"'
+          else
+            echo "Creating new ruleset..."
+            echo "$BODY" | gh api "repos/${REPO}/rulesets" \
+              --method POST \
+              --input - \
+              --jq '.name + " created (ID: " + (.id | tostring) + ")"'
+          fi
+
+          echo "✅ Branch protection applied to ${BRANCH} on ${REPO}"
